@@ -1,0 +1,10 @@
+model_provider = "legacy_provider"
+model = "gpt-5.5"
+
+[model_providers.legacy_provider]
+base_url = "https://legacy-provider.example/v1"
+wire_api = "responses"
+env_key = "LEGACY_PROVIDER_API_KEY"
+
+[projects.'X:\example\project-a']
+trusted = true

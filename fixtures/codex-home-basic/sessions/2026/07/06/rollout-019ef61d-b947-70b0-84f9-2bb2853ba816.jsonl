@@ -1,0 +1,2 @@
+{"type":"session_meta","payload":{"id":"019ef61d-b947-70b0-84f9-2bb2853ba816","cwd":"X:\\example\\project-a","model_provider":"legacy_provider","model":"gpt-5.5","title":"Project migration discussion"}}
+{"type":"message","payload":{"role":"user","content":"hello"}}

@@ -1,0 +1,8 @@
+model_provider = "current_provider"
+
+[model_providers.current_provider]
+base_url = "https://current.example/v1"
+wire_api = "responses"
+
+[projects.'X:\example\configured-project']
+trusted = true

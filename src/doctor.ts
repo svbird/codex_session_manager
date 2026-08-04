@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { scanCodexHomeDetailed } from "./scan.js";
-import type { DoctorReport, HealthIssue, HealthIssueSeverity, ThreadRecord } from "./types.js";
+import type { DoctorReport, HealthIssue, HealthIssueSeverity, ThreadRecord, ThreadSource } from "./types.js";
 
 const HIGH_FREQUENCY_PROJECT_THRESHOLD = 2;
 
@@ -137,19 +137,36 @@ export async function doctorCodexHome(codexHome: string): Promise<DoctorReport> 
   }
 
   const configuredProviders = new Set(snapshot.providers.map((provider) => provider.name));
-  const historicalProviders = new Set(
-    snapshot.threads
-      .map((thread) => thread.modelProvider)
-      .filter((provider): provider is string => provider !== undefined && provider.length > 0)
-  );
-  for (const provider of historicalProviders) {
+  const historicalProviders = new Map<string, { sources: Set<ThreadSource>; threadIds: Set<string> }>();
+  const recordHistoricalProviders = (threads: ThreadRecord[], source: ThreadSource): void => {
+    for (const thread of threads) {
+      const provider = thread.modelProvider;
+      if (!provider) {
+        continue;
+      }
+      const current = historicalProviders.get(provider) ?? { sources: new Set<ThreadSource>(), threadIds: new Set<string>() };
+      current.sources.add(source);
+      current.threadIds.add(thread.id);
+      historicalProviders.set(provider, current);
+    }
+  };
+  recordHistoricalProviders(details.jsonlThreads, "jsonl_meta");
+  recordHistoricalProviders(details.sqliteThreads, "sqlite_threads");
+
+  for (const [provider, historical] of historicalProviders) {
     if (!configuredProviders.has(provider)) {
       issues.push(
         issue(
           "warning",
           "historical_provider_missing_config",
           "Historical sessions reference a provider that is not present in current config.toml [model_providers.*].",
-          { details: { provider } }
+          {
+            details: {
+              provider,
+              sources: [...historical.sources].sort(),
+              threadCount: historical.threadIds.size
+            }
+          }
         )
       );
     }

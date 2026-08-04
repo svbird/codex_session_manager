@@ -13,7 +13,8 @@ import { doctorCodexHome } from "./doctor.js";
 import { exportCodexData, parseExportFormat, parseExportTarget } from "./export.js";
 import { resolveCodexHome } from "./paths.js";
 import { createPathMigrationPlan, createProviderRewritePlan } from "./plans.js";
-import { scanCodexHome } from "./scan.js";
+import { scanCodexHome, scanCodexHomeDetailed } from "./scan.js";
+import type { CodexHomeScanDetails } from "./scan.js";
 import type { MigrationPlan, ProviderRecord, ThreadRecord } from "./types.js";
 
 interface UiServerOptions {
@@ -104,30 +105,66 @@ function getPlan(state: UiState, planId: string | undefined): PlanEntry {
   return entry;
 }
 
-function providerGroups(threads: ThreadRecord[]): Array<{ provider: string; threadCount: number }> {
-  const counts = new Map<string, number>();
-  for (const thread of threads) {
-    if (thread.modelProvider) {
-      counts.set(thread.modelProvider, (counts.get(thread.modelProvider) ?? 0) + 1);
+interface ProviderGroup {
+  provider: string;
+  threadCount: number;
+  jsonlThreadCount: number;
+  sqliteThreadCount: number;
+  conflictThreadCount: number;
+}
+
+function providerGroups(details: CodexHomeScanDetails): ProviderGroup[] {
+  const groups = new Map<string, { threadIds: Set<string>; jsonlIds: Set<string>; sqliteIds: Set<string> }>();
+  const providersByThread = new Map<string, Set<string>>();
+
+  const record = (thread: ThreadRecord, source: "jsonl" | "sqlite"): void => {
+    if (!thread.modelProvider) {
+      return;
     }
+    const group = groups.get(thread.modelProvider) ?? { threadIds: new Set<string>(), jsonlIds: new Set<string>(), sqliteIds: new Set<string>() };
+    group.threadIds.add(thread.id);
+    if (source === "jsonl") {
+      group.jsonlIds.add(thread.id);
+    } else {
+      group.sqliteIds.add(thread.id);
+    }
+    groups.set(thread.modelProvider, group);
+
+    const threadProviders = providersByThread.get(thread.id) ?? new Set<string>();
+    threadProviders.add(thread.modelProvider);
+    providersByThread.set(thread.id, threadProviders);
+  };
+
+  for (const thread of details.jsonlThreads) {
+    record(thread, "jsonl");
   }
-  return [...counts.entries()]
-    .map(([provider, threadCount]) => ({ provider, threadCount }))
+  for (const thread of details.sqliteThreads) {
+    record(thread, "sqlite");
+  }
+
+  return [...groups.entries()]
+    .map(([provider, group]) => ({
+      provider,
+      threadCount: group.threadIds.size,
+      jsonlThreadCount: group.jsonlIds.size,
+      sqliteThreadCount: group.sqliteIds.size,
+      conflictThreadCount: [...providersByThread.values()].filter((providers) => providers.size > 1 && providers.has(provider)).length
+    }))
     .sort((a, b) => b.threadCount - a.threadCount || a.provider.localeCompare(b.provider));
 }
 
 async function providerReconciliation(codexHome: string): Promise<{
   currentProvider?: string;
   configuredProviders: ProviderRecord[];
-  groups: Array<{ provider: string; threadCount: number; status: "current" | "configured" | "missing" }>;
+  groups: Array<ProviderGroup & { status: "current" | "configured" | "missing" }>;
 }> {
-  const snapshot = await scanCodexHome(codexHome);
+  const [snapshot, details] = await Promise.all([scanCodexHome(codexHome), scanCodexHomeDetailed(codexHome)]);
   const currentProvider = snapshot.providers.find((provider) => provider.isDefault)?.name;
   const configured = new Set(snapshot.providers.map((provider) => provider.name));
   return {
     currentProvider,
     configuredProviders: snapshot.providers,
-    groups: providerGroups(snapshot.threads).map((group) => ({
+    groups: providerGroups(details).map((group) => ({
       ...group,
       status: group.provider === currentProvider ? "current" : configured.has(group.provider) ? "configured" : "missing"
     }))
@@ -517,8 +554,8 @@ node dist/src/cli.js ui --codex-home "$env:USERPROFILE\\.codex" --port 37373</pr
       const data = state.provider;
       if (!data) return;
       $('providerStatus').innerHTML = '<p>Current config provider: <strong>' + esc(data.currentProvider) + '</strong></p>' +
-        '<div class="table-wrap"><table><thead><tr><th>Provider</th><th>Threads</th><th>Status</th></tr></thead><tbody>' +
-        data.groups.map((g) => '<tr><td>' + esc(g.provider) + '</td><td>' + g.threadCount + '</td><td>' + esc(g.status) + '</td></tr>').join('') +
+        '<div class="table-wrap"><table><thead><tr><th>Provider</th><th>Threads</th><th>JSONL</th><th>SQLite</th><th>Conflicts</th><th>Status</th></tr></thead><tbody>' +
+        data.groups.map((g) => '<tr><td>' + esc(g.provider) + '</td><td>' + g.threadCount + '</td><td>' + g.jsonlThreadCount + '</td><td>' + g.sqliteThreadCount + '</td><td>' + g.conflictThreadCount + '</td><td>' + esc(g.status) + '</td></tr>').join('') +
         '</tbody></table></div>';
       fillSelect($('providerFrom'), data.groups.filter((g) => g.provider !== data.currentProvider).map((g) => g.provider), 'Select source provider');
       fillSelect($('providerTo'), data.configuredProviders.map((p) => p.name), 'Select target provider');

@@ -173,13 +173,60 @@ test("UI provider migration reconciles thread provider metadata to current confi
   fs.mkdirSync(path.dirname(providerFixtureHome), { recursive: true });
   fs.cpSync(brokenFixtureSource, providerFixtureHome, { recursive: true });
 
+  const providerDbPath = path.join(providerFixtureHome, "state_5.sqlite");
+  fs.rmSync(providerDbPath, { force: true });
+  const providerDb = new DatabaseSync(providerDbPath);
+  try {
+    providerDb.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        rollout_path TEXT,
+        cwd TEXT,
+        model_provider TEXT,
+        model TEXT,
+        title TEXT,
+        archived INTEGER,
+        created_at TEXT,
+        updated_at TEXT
+      )
+    `);
+    providerDb.prepare(`
+      INSERT INTO threads (
+        id, rollout_path, cwd, model_provider, model, title, archived, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      "mismatch-thread",
+      path.join(providerFixtureHome, "sessions", "2026", "07", "06", "rollout-mismatch-thread.jsonl"),
+      "F:\\work\\codes\\sqlite-cwd",
+      "sqlite_only_provider",
+      "gpt-5.5",
+      "Mismatch",
+      0,
+      "2026-07-06T01:00:00.000Z",
+      "2026-07-06T01:00:00.000Z"
+    );
+  } finally {
+    providerDb.close();
+  }
+
   const handle = await startUiServer({ codexHome: providerFixtureHome, port: 0 });
   try {
     const reconciliation = (await fetch(`${handle.url}api/provider-reconciliation`).then((response) =>
       response.json()
-    )) as { currentProvider: string; groups: Array<{ provider: string; status: string }> };
+    )) as {
+      currentProvider: string;
+      groups: Array<{ provider: string; status: string; jsonlThreadCount: number; sqliteThreadCount: number; conflictThreadCount: number }>;
+    };
     assert.equal(reconciliation.currentProvider, "current_provider");
     assert.ok(reconciliation.groups.some((group) => group.provider === "old_provider" && group.status === "missing"));
+    assert.deepEqual(reconciliation.groups.find((group) => group.provider === "sqlite_only_provider"), {
+      provider: "sqlite_only_provider",
+      threadCount: 1,
+      jsonlThreadCount: 0,
+      sqliteThreadCount: 1,
+      conflictThreadCount: 1,
+      status: "missing"
+    });
 
     const envelope = (await fetch(`${handle.url}api/plan-provider-rewrite`, {
       method: "POST",
@@ -187,10 +234,32 @@ test("UI provider migration reconciles thread provider metadata to current confi
       body: JSON.stringify({ from: "old_provider", to: "current_provider" })
     }).then((response) => response.json())) as {
       planId: string;
-      plan: { operation: string; summary: { jsonlMetadataChangeCount: number } };
+      plan: { operation: string; summary: { jsonlMetadataChangeCount: number; sqliteThreadChangeCount: number } };
     };
     assert.equal(envelope.plan.operation, "provider_rewrite");
     assert.equal(envelope.plan.summary.jsonlMetadataChangeCount, 2);
+    assert.equal(envelope.plan.summary.sqliteThreadChangeCount, 0);
+
+    const sqliteEnvelope = (await fetch(`${handle.url}api/plan-provider-rewrite`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ from: "sqlite_only_provider", to: "current_provider" })
+    }).then((response) => response.json())) as {
+      planId: string;
+      plan: { summary: { jsonlMetadataChangeCount: number; sqliteThreadChangeCount: number } };
+    };
+    assert.equal(sqliteEnvelope.plan.summary.jsonlMetadataChangeCount, 0);
+    assert.equal(sqliteEnvelope.plan.summary.sqliteThreadChangeCount, 1);
+
+    const sqliteApplied = (await fetch(`${handle.url}api/apply-plan`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ planId: sqliteEnvelope.planId, confirmation: "APPLY" })
+    }).then((response) => response.json())) as { sqliteUpdated: number };
+    assert.equal(sqliteApplied.sqliteUpdated, 1);
+
+    const sqliteRow = providerDbRow(providerFixtureHome, "mismatch-thread");
+    assert.equal(sqliteRow, "current_provider");
 
     const applied = (await fetch(`${handle.url}api/apply-plan`, {
       method: "POST",
@@ -209,6 +278,16 @@ test("UI provider migration reconciles thread provider metadata to current confi
     });
   }
 });
+
+function providerDbRow(home: string, threadId: string): string {
+  const db = new DatabaseSync(path.join(home, "state_5.sqlite"));
+  try {
+    const row = db.prepare("SELECT model_provider FROM threads WHERE id = ?").get(threadId) as { model_provider: string };
+    return row.model_provider;
+  } finally {
+    db.close();
+  }
+}
 
 test("UI path plan requires confirmation before applying to fixture codex home", async () => {
   const handle = await startUiServer({ codexHome: fixtureHome, port: 0 });

@@ -48,7 +48,7 @@ function ensureBrokenSqlite(): void {
       "sqlite-missing-rollout",
       path.join(fixtureHome, "sessions", "missing-rollout.jsonl"),
       "F:\\work\\codes\\sqlite-only",
-      "current_provider",
+      "sqlite_only_provider",
       "gpt-5.5",
       "Missing rollout",
       0,
@@ -83,6 +83,15 @@ test("doctorCodexHome reports index, sqlite, provider, cwd, and project issues w
   assert.ok(codes.has("historical_provider_missing_config"));
   assert.ok(codes.has("historical_cwd_missing_filesystem"));
   assert.ok(codes.has("frequent_historical_cwd_missing_config_project"));
+
+  const sqliteProviderIssue = report.issues.find(
+    (current) => current.code === "historical_provider_missing_config" && current.details?.provider === "sqlite_only_provider"
+  );
+  assert.deepEqual(sqliteProviderIssue?.details, {
+    provider: "sqlite_only_provider",
+    sources: ["sqlite_threads"],
+    threadCount: 1
+  });
 
   assert.equal(report.summary.error >= 2, true);
   assert.equal(report.summary.warning >= 5, true);
